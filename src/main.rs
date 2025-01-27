@@ -1,67 +1,206 @@
+use std::cmp::min;
+use std::collections::HashSet;
 use std::env;
 use std::fs::File;
 use std::io;
 use std::io::prelude::*;
+use std::process::exit;
+use std::io::{stdout, Write};
 
-pub const DRAM_SIZE: u64 = 1024 * 1024 * 128;
+use clap::{Arg, Command};
+use regex::Regex;
+
+pub const DRAM_SIZE: u64 = 1024;
+const REG_NAMES: [&str; 32] = [
+    "x0", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "fp", "s1", "a0",
+    "a1", "a2", "a3", "a4", "a5", "a6", "a7", "s2", "s3", "s4", "s5",
+    "s6", "s7", "s8", "s9", "s10", "s11", "t3", "t4", "t5", "t6",
+];
 
 struct Emu {
-    regs: [u64; 32],
-    pc: u64,
-    code: Vec<u8>,
+    prev_regs: [i64; 32],
+    regs: [i64; 32],
+    pc: i64,
+    prev_mem: Vec<u8>,
+    mem: Vec<u8>,
 }
 
 impl Emu {
     fn new(code: Vec<u8>) -> Self {
-        let mut regs = [0; 32];
-        regs[2] = DRAM_SIZE;
+        let mut regs: [i64;32] = [0; 32];
+        regs[2] = DRAM_SIZE as i64;
+        let mut mem = vec![0; DRAM_SIZE as usize];
+        for (i, byte) in code.iter().enumerate() {
+            mem[i] = *byte;
+        }
 
         Self {
+            prev_regs: [0;32],
             regs,
             pc: 0,
-            code,
+            prev_mem: vec![],
+            mem,
         }
     }
 
     /// Print values in all registers (x0-x31).
     pub fn dump_registers(&self) {
-        let mut output = String::from("");
-        let abi = [
-            "zero", " ra ", " sp ", " gp ", " tp ", " t0 ", " t1 ", " t2 ", " s0 ", " s1 ", " a0 ",
-            " a1 ", " a2 ", " a3 ", " a4 ", " a5 ", " a6 ", " a7 ", " s2 ", " s3 ", " s4 ", " s5 ",
-            " s6 ", " s7 ", " s8 ", " s9 ", " s10", " s11", " t3 ", " t4 ", " t5 ", " t6 ",
-        ];
-        for i in (0..32).step_by(4) {
-            output = format!(
-                "{}\n{}",
-                output,
-                format!(
-                    "x{:02}({})={:>#18x} x{:02}({})={:>#18x} x{:02}({})={:>#18x} x{:02}({})={:>#18x}",
-                    i,
-                    abi[i],
-                    self.regs[i],
-                    i + 1,
-                    abi[i + 1],
-                    self.regs[i + 1],
-                    i + 2,
-                    abi[i + 2],
-                    self.regs[i + 2],
-                    i + 3,
-                    abi[i + 3],
-                    self.regs[i + 3],
-                )
-            );
+        for i in 0..32 {
+            println!("{}: {}", REG_NAMES[i], self.regs[i]);
         }
-        println!("{}", output);
+    }
+
+    pub fn dump_registers_diff(&self) {
+        for i in 0..32 {
+            if self.prev_regs[i] != self.regs[i] {
+                println!("{}: {} -> {}", REG_NAMES[i], self.prev_regs[i] ,self.regs[i]);
+            }
+        }
+    }
+
+    pub fn dump_registers_diff_n(&self, prev: [i64;32]) {
+        for i in 0..32 {
+            if prev[i] != self.regs[i] {
+                println!("{}: {} -> {}", REG_NAMES[i], prev[i] ,self.regs[i]);
+            }
+        }
     }
 
     /// Get an instruction from the dram.
     fn fetch(&self) -> u32 {
         let index = self.pc as usize;
-        return (self.code[index] as u32)
-            | ((self.code[index + 1] as u32) << 8)
-            | ((self.code[index + 2] as u32) << 16)
-            | ((self.code[index + 3] as u32) << 24);
+        (self.mem[index] as u32)
+            | ((self.mem[index + 1] as u32) << 8)
+            | ((self.mem[index + 2] as u32) << 16)
+            | ((self.mem[index + 3] as u32) << 24)
+    }
+
+    fn load8(&self, addr: u64) -> u8 {
+        self.mem[addr as usize]
+    }
+
+    fn load32(&self, addr: u64) -> u32 {
+        let mut res: u32 = 0;
+        for i in 0..4 {
+            let j = (i*8) as u32;
+            res |= (self.load8(addr + i).wrapping_shl(j)) as u32;
+        }
+        res
+    }
+
+    fn load64(&self, addr: u64) -> i64 {
+        let mut res: u64 = 0;
+        for i in 0..8 {
+            let j = (i*8) as u32;
+            let cur: u64 = self.load8(addr + i) as u64;
+            res |= cur.wrapping_shl(j);
+            // self.dump64(res);
+        }
+        res as i64
+    }
+
+    fn store8(&mut self, addr: u64, val: u8) {
+        self.mem[addr as usize] = val;
+    }
+
+    fn store32(&mut self, addr: u64, val: u32) {
+        for i in 0..4 {
+            self.store8(addr + i, ((val >> (i*8)) & 0xff) as u8);
+        }
+    }
+
+    fn store64(&mut self, addr: u64, val: i64) {
+        for i in 0..8 {
+            self.store8(addr + i, ((val >> (i*8)) & 0xff) as u8);
+        }
+    }
+
+    fn dump32(&self, inst: u32) {
+        for i in (0..32).rev() {
+            if ((inst >> i) & 1) == 1 {
+                print!("1");
+            } else {
+                print!("0");
+            }
+            if 0 < i && i % 4 == 0 {
+                print!(" ");
+            }
+        }
+        println!();
+    }
+
+    fn dump64(&self, inst: u64) {
+        for i in (0..64).rev() {
+            if ((inst >> i) & 1) == 1 {
+                print!("1");
+            } else {
+                print!("0");
+            }
+            if 0 < i && i % 4 == 0 {
+                print!(" ");
+            }
+        }
+        println!();
+    }
+
+    fn dump_stack(&self) {
+        for addr in (((self.regs[2] as u64) -1)..DRAM_SIZE).rev() {
+            print!("{:?}    ", addr);
+            let val = self.mem.get(addr as usize).unwrap();
+            for i in (0..8).rev() {
+                if (val >> i) & 1 == 1 {
+                    print!("1");
+                } else {
+                    print!("0");
+                }
+            }
+            if addr == self.regs[8] as u64 {
+                print!("  <- fp")
+            }
+            println!();
+        }
+    }
+
+    pub fn dump_stack_diff(&self, prev_sp: i64, sp: i64, prev_mem: &Vec<u8>, mem: &Vec<u8>) {
+        let min_addr = min(prev_sp, sp);
+        for addr in ((min_addr as u64)..DRAM_SIZE).rev() {
+            let addr_ = addr as usize;
+            // if prev_mem[addr_] != mem[addr_] {
+                print!("{:?}    ", addr);
+                if addr_ < prev_sp as usize {
+                    print!("--------");
+                } else {
+                    let prev_val = prev_mem.get(addr as usize).unwrap();
+                    for i in (0..8).rev() {
+                        if (prev_val >> i) & 1 == 1 {
+                            print!("1");
+                        } else {
+                            print!("0");
+                        }
+                    }
+                }
+                
+                print!(" -> ");
+
+                if addr_ < sp as usize {
+                    print!("--------");
+                } else {
+                    let val = mem.get(addr as usize).unwrap();
+                    for i in (0..8).rev() {
+                        if (val >> i) & 1 == 1 {
+                            print!("1");
+                        } else {
+                            print!("0");
+                        }
+                    }
+                } 
+                
+                if addr == self.regs[8] as u64 {
+                    print!("  <- fp")
+                }
+                println!();
+            // }
+        }
     }
 
     /// Execute an instruction after decoding.
@@ -70,19 +209,125 @@ impl Emu {
         let rd = ((inst >> 7) & 0x1f) as usize;
         let rs1 = ((inst >> 15) & 0x1f) as usize;
         let rs2 = ((inst >> 20) & 0x1f) as usize;
+        let funct3 = (inst >> 12) & 0x7;
+        let funct7 = (inst >> 25) & 0x7f;
 
         // Emulate that register x0 is hardwired with all bits equal to 0.
         self.regs[0] = 0;
 
+        // self.dump32(inst);
+
         match opcode {
-            0x13 => {
-                // addi
+            0b0000011 => {
                 let imm = ((inst & 0xfff00000) as i32 as i64 >> 20) as u64;
-                self.regs[rd] = self.regs[rs1].wrapping_add(imm);
+                match funct3 {
+                    2 => {
+                        println!("done: lw, {}, {}({})", REG_NAMES[rd], imm, REG_NAMES[rs1]);
+                        self.regs[rd] = self.load32((self.regs[rs1]) as u64 + imm) as i64;
+                    }
+                    3 => {
+                        println!("done: ld {}, {}({})", REG_NAMES[rd], imm, REG_NAMES[rs1]);
+                        self.regs[rd] = self.load64((self.regs[rs1]) as u64 + imm);
+                    }
+                    _ => {todo!()}
+                }
             }
-            0x33 => {
-                // add
-                self.regs[rd] = self.regs[rs1].wrapping_add(self.regs[rs2]);
+            0x13 => {
+                let mut imm = (inst & 0xfff00000) >> 20;
+                if (inst >> 31) & 1 == 1 {
+                    imm |= 0b11111111111111111111000000000000;
+                }
+                let imm = imm as i32;
+                match funct3 {
+                    0 => {
+                        // Print unless nop (todo?: introduce an option to always print)
+                        if !(rd == 0 && rs1 == 0 && imm == 0) {
+                            println!("done: addi {}, {}, {}", REG_NAMES[rd], REG_NAMES[rs1], imm);
+                        }
+                        self.regs[rd] = self.regs[rs1] + (imm as i64);
+                    }
+                    0b100 => {
+                        println!("done: xori {}, {}, {}", REG_NAMES[rd], REG_NAMES[rs1], imm);
+                        self.regs[rd] = self.regs[rs1] ^ (imm as i64);
+                    }
+                    _ => {unreachable!()}
+                }
+            }
+            0b0100011 => {
+                let imm = (inst >> 25) | ((inst >> 7) & 0x1f);
+                let addr:u64 = (self.regs[rs1] as u64) + (imm as u64);
+                match funct3 {
+                    0 => {
+                        self.store8(addr, self.regs[rs2] as u8);
+                    }
+                    2 => {
+                        println!("done: sw {}, {}({})", REG_NAMES[rs2], imm, REG_NAMES[rs1]);
+                        self.store32(addr, self.regs[rs2] as u32);
+                    }
+                    3 => {
+                        println!("done: sd {}, {}({})", REG_NAMES[rs2], imm, REG_NAMES[rs1]);
+                        self.store64(addr, self.regs[rs2]);
+                    }
+                    _ => {todo!()}
+                }
+            }
+            0b0110011 => {
+                if funct3 == 0 && funct7 == 0 {
+                    println!("done: add {}, {}, {}", REG_NAMES[rd], REG_NAMES[rs1], REG_NAMES[rs2]);
+                    self.regs[rd] = self.regs[rs1].wrapping_add(self.regs[rs2]);
+                } else if funct3 == 0 && funct7 == 32 {
+                    println!("done: sub {}, {}, {}", REG_NAMES[rd], REG_NAMES[rs1], REG_NAMES[rs2]);
+                    self.regs[rd] = self.regs[rs1].wrapping_sub(self.regs[rs2]);
+                } else if funct3 == 0 && funct7 == 1 {
+                    println!("done: mul {}, {}, {}", REG_NAMES[rd], REG_NAMES[rs1], REG_NAMES[rs2]);
+                    self.regs[rd] = self.regs[rs1].wrapping_mul(self.regs[rs2]);
+                } else if funct3 == 4 && funct7 == 1 {
+                    println!("done: div {}, {}, {}", REG_NAMES[rd], REG_NAMES[rs1], REG_NAMES[rs2]);
+                    self.regs[rd] = self.regs[rs1].wrapping_div(self.regs[rs2]);
+                } else if funct3 == 0b010 && funct7 == 0 {
+                    println!("done: slt {}, {}, {}", REG_NAMES[rd], REG_NAMES[rs1], REG_NAMES[rs2]);
+                    self.regs[rd] = if self.regs[rs1] < self.regs[rs2] {1} else {0};
+                } else if funct3 == 0b110 && funct7 == 0 {
+                    println!("done: or {}, {}, {}", REG_NAMES[rd], REG_NAMES[rs1], REG_NAMES[rs2]);
+                    self.regs[rd] = self.regs[rs1] | self.regs[rs2];
+                }
+            }
+            0b1100011 => {
+                let mut imm = (inst & 0x80000000) as i64;
+                imm >>= 19;
+                imm = imm | ((inst & 0x80) << 4) as i64 | ((inst >> 20) & 0x7e0) as i64 | ((inst >> 7) & 0x1e) as i64;
+                if funct3 == 0 {
+                    println!("done: beq {}, {}, {}", REG_NAMES[rs1], REG_NAMES[rs2], imm);
+                    if self.regs[rs1] == self.regs[rs2] {
+                        let _ = self.pc.wrapping_add((imm -4).try_into().unwrap());
+                    }
+                } else if funct3 == 1 {
+                    println!("done: bne {}, {}, {}", REG_NAMES[rs1], REG_NAMES[rs2], imm);
+                    if self.regs[rs1] != self.regs[rs2] {
+                        let _ = self.pc.wrapping_add((imm -4).try_into().unwrap());
+                    }
+                }
+            }
+            0b1100111 => {
+                println!("jalr: todo");
+            }
+            0b1101111 => {
+                self.regs[rd] = self.pc as i64;
+                let mut a = inst & 0b10000000000000000000000000000000;
+                a >>= 31;
+                let mut b = inst & 0b01111111111000000000000000000000;
+                b >>= 20;
+                let mut c = inst & 0b00000000000100000000000000000000;
+                c >>= 9;
+                let d = inst & 0b00000000000011111111000000000000;
+                let mut imm: u64 = (a | b | c | d) as u64;
+                if a == 1 {
+                    imm |= 0b1111111111111111111111111111111111111111111100000000000000000000;
+                    imm ^= 1;
+                }
+                let imm = imm as i64;
+                println!("done: jal {}, {} (abs: {})", REG_NAMES[rd], imm, self.pc + imm - 4);
+                self.pc = self.pc + imm - 4;
             }
             _ => {
                 dbg!(format!("not implemented yet: opcode {:#x}", opcode));
@@ -91,30 +336,157 @@ impl Emu {
     }
 }
 
+fn ask(prompt: Option<String>) -> String {
+    let mut input = String::new();
+    if let Some(p) = prompt {
+        print!("{}", p);
+    } else {
+        print!("> ");
+    }
+    stdout().flush().unwrap();
+    io::stdin().read_line(&mut input).expect("failed to read");
+    return input.trim_end().to_owned();
+}
+
 fn main() -> io::Result<()> {
-    let args: Vec<String> = env::args().collect();
-
-    if args.len() != 2 {
-        panic!("Usage: rvemu-for-book <filename>");
-    }
-    let mut file = File::open(&args[1])?;
+    let matches = Command::new("rcc")
+        .arg(
+            Arg::new("file")
+                .long("file")
+                .value_name("FILE")
+                .help("path of the target binary file")
+                .required(true),
+        )
+        .arg(
+            Arg::new("asm-file")
+                .long("asm-file")
+                .value_name("ASM_FILE")
+                .help("asm file ")
+                .required(false),
+        )
+        .get_matches();
+    let filepath = matches.get_one::<String>("file").unwrap();
+    let mut bin_file = File::open(filepath)?;
     let mut code = Vec::new();
-    file.read_to_end(&mut code)?;
+    bin_file.read_to_end(&mut code)?;
 
-    let mut cpu = Emu::new(code);
-
-    while cpu.pc < cpu.code.len() as u64 {
-        // 1. Fetch.
-        let inst = cpu.fetch();
-
-        // 2. Add 4 to the program counter.
-        cpu.pc += 4;
-
-        // 3. Decode.
-        // 4. Execute.
-        cpu.execute(inst);
+    let mut asm_code: Vec<String> = Vec::new();
+    let label_re = Regex::new(r"^[^#]*:").unwrap();
+    let comment_re = Regex::new(r"#(.*?)(#|$)").unwrap();
+    if let Some(filepath) = matches.get_one::<String>("asm-file") {
+        let asm_file = File::open(filepath)?;
+        let lines = io::BufReader::new(asm_file).lines();
+        for l in lines.map_while(Result::ok) {
+            if label_re.is_match(&l) {
+                continue;
+            }
+            
+            asm_code.push(l.trim().to_string());
+        }
     }
-    cpu.dump_registers();
+    
 
-    Ok(())
+    let mut emu = Emu::new(code);
+    
+    // let mut n_now = "".to_string();
+    // let mut during_n = false;
+    // let mut n_prev_mem = vec![];
+    // let mut n_prev_regs: [i64;32] = [0;32];
+    let mut is_stepping = false;
+    let mut break_point_lines: HashSet<u64> = HashSet::new();
+
+    while emu.pc < emu.mem.len() as i64 {
+        // let mut was_n = false;
+        let inst = emu.fetch();
+        if inst == 0 {
+            break;
+        }
+
+        if !asm_code.is_empty() {
+            if let Some(code) = asm_code.get((emu.pc/4) as usize) {
+                // if during_n {
+                //     for cap in comment_re.captures_iter(code) {
+                //         if n_now == cap[1] {
+                //             during_n = false;    
+                //             println!("\nStepped over {:?}", n_now);
+                //             n_now = "".to_string();
+                //             was_n = true;
+                //             break;
+                //         }
+                //     }
+                //     if break_point_lines.contains(&(emu.pc as u64)) {
+                //         during_n = false;                        
+                //     }
+                // }
+
+                if emu.pc == 0 || is_stepping || break_point_lines.contains(&((emu.pc/4) as u64)) {
+                    println!("\n\nnext: {:?}", code);
+                    loop {
+                        match ask(None).as_str() {
+                            "b" => {
+                                let n = ask(Some("line >".to_string())).parse().unwrap();
+                                break_point_lines.insert(n);
+                            }
+                            "reg" => {
+                                emu.dump_registers();
+                            }
+                            "regd" => {
+                                emu.dump_registers_diff();
+                            }
+                            // "regn" => {
+                            //     emu.dump_registers_diff_n(n_prev_regs);
+                            // }
+                            "st" => {
+                                emu.dump_stack();
+                            }
+                            "std" => {
+                                emu.dump_stack_diff(emu.prev_regs[2], emu.regs[2], &emu.prev_mem, &emu.mem);
+                            }
+                            // "stdn" => {
+                            //     emu.dump_stack_diff(n_prev_regs[2], emu.regs[2], &n_prev_mem, &emu.mem);
+                            // }
+                            "next" => {
+                                println!("next: {:?}", code);
+                            }
+                            // "n" => { // run until the end of # is found
+                            //     during_n = true;
+                            //     let cap = comment_re.captures_iter(code).next().unwrap();
+                            //     n_now = cap[1].to_string();
+                            //     n_prev_mem = emu.mem.clone();
+                            //     for i in 0..32 {
+                            //         n_prev_regs[i] = emu.regs[i];
+                            //     }
+                            //     break;
+                            // }
+                            "s" => {
+                                is_stepping = true;
+                                break;
+                            }
+                            "c" => {
+                                is_stepping = false;
+                                break;
+                            }
+                            _ => {println!("unknown command");}
+                        }
+                        println!();
+                    }
+                }
+            } else {
+                println!("fetching code failed");
+            }
+        } 
+        
+        // save the state
+        for i in 0..32 {
+            emu.prev_regs[i] = emu.regs[i];
+        }
+        emu.prev_mem = emu.mem.clone();
+
+        // run the next instruction
+        emu.execute(inst);
+        emu.pc += 4;
+    }
+    emu.dump_registers();
+
+    exit(emu.regs[10] as i32);
 }
