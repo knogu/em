@@ -48,6 +48,8 @@ impl Emu {
         for i in 0..32 {
             println!("{}: {}", REG_NAMES[i], self.regs[i]);
         }
+        println!("pc (next code): {}", self.pc);
+        println!("pc/4: {}", self.pc/4);
     }
 
     pub fn dump_registers_diff(&self) {
@@ -299,12 +301,12 @@ impl Emu {
                 if funct3 == 0 {
                     println!("done: beq {}, {}, {}", REG_NAMES[rs1], REG_NAMES[rs2], imm);
                     if self.regs[rs1] == self.regs[rs2] {
-                        let _ = self.pc.wrapping_add((imm -4).try_into().unwrap());
+                        self.pc = self.pc.wrapping_add(imm -4);
                     }
                 } else if funct3 == 1 {
                     println!("done: bne {}, {}, {}", REG_NAMES[rs1], REG_NAMES[rs2], imm);
                     if self.regs[rs1] != self.regs[rs2] {
-                        let _ = self.pc.wrapping_add((imm -4).try_into().unwrap());
+                        self.pc = self.pc.wrapping_add(imm -4);
                     }
                 }
             }
@@ -312,7 +314,7 @@ impl Emu {
                 println!("jalr: todo");
             }
             0b1101111 => {
-                self.regs[rd] = self.pc as i64;
+                self.regs[rd] = self.pc;
                 let mut a = inst & 0b10000000000000000000000000000000;
                 a >>= 31;
                 let mut b = inst & 0b01111111111000000000000000000000;
@@ -372,7 +374,9 @@ fn main() -> io::Result<()> {
 
     let mut asm_code: Vec<String> = Vec::new();
     let label_re = Regex::new(r"^[^#]*:").unwrap();
-    let comment_re = Regex::new(r"#(.*?)(#|$)").unwrap();
+    let comment_re = Regex::new(r"#(.*?)(#|$)").unwrap(); // todo: Exclude lines starting with #
+    let double_sharp_re = Regex::new(r"##(.*?)(#|$)").unwrap();
+    let mut break_point_lines: HashSet<u64> = HashSet::new();
     if let Some(filepath) = matches.get_one::<String>("asm-file") {
         let asm_file = File::open(filepath)?;
         let lines = io::BufReader::new(asm_file).lines();
@@ -380,7 +384,9 @@ fn main() -> io::Result<()> {
             if label_re.is_match(&l) {
                 continue;
             }
-            
+            if double_sharp_re.is_match(&l) {
+                break_point_lines.insert(asm_code.len().try_into().unwrap());
+            }
             asm_code.push(l.trim().to_string());
         }
     }
@@ -393,7 +399,7 @@ fn main() -> io::Result<()> {
     // let mut n_prev_mem = vec![];
     // let mut n_prev_regs: [i64;32] = [0;32];
     let mut is_stepping = false;
-    let mut break_point_lines: HashSet<u64> = HashSet::new();
+    
 
     while emu.pc < emu.mem.len() as i64 {
         // let mut was_n = false;
