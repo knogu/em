@@ -311,7 +311,17 @@ impl Emu {
                 }
             }
             0b1100111 => {
-                println!("jalr: todo");
+                let mut imm = inst & 0b11111111111000000000000000000000;
+                imm >>= 19;
+                let mut imm = imm as u64;
+                if (inst >> 31) == 1 {
+                    imm |= 0b1111111111111111111111111111111111111111111111111111000000000000;
+                }
+                let imm = imm as i64;
+                let mut addr = self.regs[rs1] + imm;
+                addr &= 0b0;
+                self.regs[rd] = self.pc + 4;
+                self.pc = addr - 4;
             }
             0b1101111 => {
                 self.regs[rd] = self.pc;
@@ -332,7 +342,7 @@ impl Emu {
                 self.pc = self.pc + imm - 4;
             }
             _ => {
-                dbg!(format!("not implemented yet: opcode {:#x}", opcode));
+                dbg!(format!("not implemented yet: opcode {:#x}, pc: {}", opcode, self.pc));
             }
         }
     }
@@ -491,6 +501,11 @@ fn main() -> io::Result<()> {
         // run the next instruction
         emu.execute(inst);
         emu.pc += 4;
+
+
+        if emu.pc == 0 {
+            break;
+        }
     }
     emu.dump_registers();
 
