@@ -1,6 +1,5 @@
 use std::cmp::min;
 use std::collections::HashSet;
-use std::env;
 use std::fs::File;
 use std::io;
 use std::io::prelude::*;
@@ -10,7 +9,7 @@ use std::io::{stdout, Write};
 use clap::{Arg, Command};
 use regex::Regex;
 
-pub const DRAM_SIZE: u64 = 1024;
+pub const DRAM_SIZE: u64 = 1024 * 1024;
 const REG_NAMES: [&str; 32] = [
     "x0", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "fp", "s1", "a0",
     "a1", "a2", "a3", "a4", "a5", "a6", "a7", "s2", "s3", "s4", "s5",
@@ -256,8 +255,16 @@ impl Emu {
                 }
             }
             0b0100011 => {
-                let imm = (inst >> 25) | ((inst >> 7) & 0x1f);
-                let addr:u64 = (self.regs[rs1] as u64) + (imm as u64);
+                let mut a = inst & 0b11111110000000000000000000000000;
+                a >>= 20;
+                let mut b = inst & 0b00000000000000000000111110000000;
+                b >>= 7;
+                let mut imm = a | b;
+                if (inst >> 31) & 1 == 1 {
+                    imm |= 0b11111111111111111111000000000000;
+                }
+                let imm = imm as i32;
+                let addr = (self.regs[rs1] + (imm as i64)) as u64;
                 match funct3 {
                     0 => {
                         self.store8(addr, self.regs[rs2] as u8);
