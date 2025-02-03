@@ -9,7 +9,7 @@ use std::io::{stdout, Write};
 use clap::{Arg, Command};
 use regex::Regex;
 
-pub const DRAM_SIZE: u64 = 1024 * 1024;
+pub const DRAM_SIZE: u64 = 1024 * 1024 * 128;
 const REG_NAMES: [&str; 32] = [
     "x0", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "fp", "s1", "a0",
     "a1", "a2", "a3", "a4", "a5", "a6", "a7", "s2", "s3", "s4", "s5",
@@ -391,21 +391,30 @@ fn main() -> io::Result<()> {
 
     let mut asm_code: Vec<String> = Vec::new();
     let label_re = Regex::new(r"^[^#]*:").unwrap();
-    let comment_re = Regex::new(r"#(.*?)(#|$)").unwrap(); // todo: Exclude lines starting with #
+    let comment_only_re = Regex::new(r"^#").unwrap();
     let double_sharp_re = Regex::new(r"##(.*?)(#|$)").unwrap();
+    let pseudo_with_2_insts = Regex::new(r"(.*push.*)|(.*pop.*)").unwrap();
+    let pseudo_with_3_insts = Regex::new(r"(.*pusho.*)|(.*pushi.*)").unwrap();
     let mut break_point_lines: HashSet<u64> = HashSet::new();
     if let Some(filepath) = matches.get_one::<String>("asm-file") {
         let asm_file = File::open(filepath)?;
         let lines = io::BufReader::new(asm_file).lines();
         for l in lines.map_while(Result::ok) {
-            if label_re.is_match(&l) {
+            if label_re.is_match(&l) || comment_only_re.is_match(&l) {
                 continue;
             }
             if double_sharp_re.is_match(&l) {
                 break_point_lines.insert(asm_code.len().try_into().unwrap());
             }
             asm_code.push(l.trim().to_string());
+            if pseudo_with_3_insts.is_match(&l) {
+                asm_code.push("".to_string());
+                asm_code.push("".to_string());
+            } else if pseudo_with_2_insts.is_match(&l) {
+                asm_code.push("".to_string());
+            }
         }
+        println!("{:?}", asm_code);
     }
     
 
