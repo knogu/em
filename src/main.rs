@@ -400,41 +400,50 @@ fn main() -> io::Result<()> {
     let mut code = Vec::new();
     bin_file.read_to_end(&mut code)?;
 
+    let mut original_asm_code: Vec<String> = Vec::new();
     let mut asm_code: Vec<String> = Vec::new();
+    let mut blank_lines_sum: Vec<usize> = Vec::new();
     let label_re = Regex::new(r"^[^#]*:").unwrap();
     let comment_only_re = Regex::new(r"^#").unwrap();
     let double_sharp_re = Regex::new(r"##(.*?)(#|$)").unwrap();
     let pseudo_with_2_insts = Regex::new(r"(.*push.*)|(.*pop.*)").unwrap();
     let pseudo_with_3_insts = Regex::new(r"(.*pusho.*)|(.*pushi.*)").unwrap();
     let mut break_point_lines: HashSet<u64> = HashSet::new();
+    let mut blank_lines_cnt = 0;
     if let Some(filepath) = matches.get_one::<String>("asm-file") {
         let asm_file = File::open(filepath)?;
         let lines = io::BufReader::new(asm_file).lines();
         for l in lines.map_while(Result::ok) {
-            if label_re.is_match(&l) || comment_only_re.is_match(&l) {
-                continue;
-            }
             if double_sharp_re.is_match(&l) {
                 break_point_lines.insert(asm_code.len().try_into().unwrap());
             }
-            asm_code.push(l.to_string());
+
+            original_asm_code.push(l.to_string());
+            if label_re.is_match(&l) || comment_only_re.is_match(&l) {
+                blank_lines_cnt += 1;
+            } else {
+                asm_code.push(l.to_string());
+                blank_lines_sum.push(blank_lines_cnt);
+            }
+            
             if pseudo_with_3_insts.is_match(&l) {
                 asm_code.push("".to_string());
                 asm_code.push("".to_string());
+                original_asm_code.push("".to_string());
+                original_asm_code.push("".to_string());
+                blank_lines_sum.push(blank_lines_cnt);
+                blank_lines_sum.push(blank_lines_cnt);
             } else if pseudo_with_2_insts.is_match(&l) {
                 asm_code.push("".to_string());
+                original_asm_code.push("".to_string());
+                blank_lines_sum.push(blank_lines_cnt);
             }
+            
         }
-        println!("{:?}", asm_code);
     }
-    
 
     let mut emu = Emu::new(code);
     
-    // let mut n_now = "".to_string();
-    // let mut during_n = false;
-    // let mut n_prev_mem = vec![];
-    // let mut n_prev_regs: [i64;32] = [0;32];
     let mut is_stepping = false;
 
     let mut reg_stack = vec![];
@@ -442,7 +451,6 @@ fn main() -> io::Result<()> {
     let closing_tag_re = Regex::new(r"#</").unwrap();
 
     while emu.pc < emu.mem.len() as i64 {
-        // let mut was_n = false;
         let inst = emu.fetch();
         if inst == 0 {
             break;
@@ -451,24 +459,11 @@ fn main() -> io::Result<()> {
         let mut is_closing_tag = false;
         if !asm_code.is_empty() {
             if let Some(code) = asm_code.get((emu.pc/4) as usize) {
-                // if during_n {
-                //     for cap in comment_re.captures_iter(code) {
-                //         if n_now == cap[1] {
-                //             during_n = false;    
-                //             println!("\nStepped over {:?}", n_now);
-                //             n_now = "".to_string();
-                //             was_n = true;
-                //             break;
-                //         }
-                //     }
-                //     if break_point_lines.contains(&(emu.pc as u64)) {
-                //         during_n = false;                        
-                //     }
-                // }
-
                 if closing_tag_re.is_match(code) {
+                    println!("closing... {}", emu.pc/4);
                     is_closing_tag = true;
                 } else if opening_tag_re.is_match(code) {
+                    println!("opening... {}", emu.pc/4);
                     reg_stack.push(emu.regs);
                 }
 
@@ -538,9 +533,18 @@ fn main() -> io::Result<()> {
         if is_closing_tag {
             let prev = reg_stack.pop().unwrap();
             emu.dump_registers_diff_n(prev);
-            if let Some(c) = asm_code.get_mut((emu.pc/4) as usize) {
+            let idx = (emu.pc/4) as usize;
+            println!("idx: {}", idx);
+            if let Some(c) = asm_code.get_mut(idx) {
                 let c_: String = c.to_string();
                 let diff: String = emu.registers_diff_n(prev);
+                *c = [c_, diff].join(" ");
+            }
+        
+            if let Some(c) = original_asm_code.get_mut(idx + blank_lines_sum.get(idx).unwrap()) {
+                let c_: String = c.to_string();
+                let diff: String = emu.registers_diff_n(prev);
+                
                 *c = [c_, diff].join(" ");
             }
         }
@@ -555,11 +559,18 @@ fn main() -> io::Result<()> {
         }
     }
     emu.dump_registers();
-    let mut file = File::create("output.txt")?;
 
-    // Vec<String>の各要素をファイルに書き込む
-    for line in asm_code {
-        if line.len() == 0 {
+    // let mut file = File::create("output.txt")?;
+    // for line in asm_code {
+    //     if line.is_empty() {
+    //         continue;
+    //     }
+    //     writeln!(file, "{}", line)?;
+    // }
+
+    let mut file = File::create("tmp-regs.s")?;
+    for line in original_asm_code {
+        if line.is_empty() {
             continue;
         }
         writeln!(file, "{}", line)?;
