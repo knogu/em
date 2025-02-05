@@ -9,7 +9,7 @@ use std::io::{stdout, Write};
 use clap::{Arg, Command};
 use regex::Regex;
 
-pub const DRAM_SIZE: u64 = 1024 * 1024 * 128;
+pub const DRAM_SIZE: u64 = 1024 * 1024;
 const REG_NAMES: [&str; 32] = [
     "x0", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "fp", "s1", "a0",
     "a1", "a2", "a3", "a4", "a5", "a6", "a7", "s2", "s3", "s4", "s5",
@@ -65,6 +65,17 @@ impl Emu {
                 println!("{}: {} -> {}", REG_NAMES[i], prev[i] ,self.regs[i]);
             }
         }
+    }
+
+    pub fn registers_diff_n(&self, prev: [i64;32]) -> String {
+        let mut str_ls = vec![];
+        for i in 0..32 {
+            if prev[i] != self.regs[i] {
+                let cur = format!("{}: {} -> {}", REG_NAMES[i], prev[i] ,self.regs[i]);
+                str_ls.push(cur);
+            }
+        }
+        str_ls.join(", ")
     }
 
     /// Get an instruction from the dram.
@@ -406,7 +417,7 @@ fn main() -> io::Result<()> {
             if double_sharp_re.is_match(&l) {
                 break_point_lines.insert(asm_code.len().try_into().unwrap());
             }
-            asm_code.push(l.trim().to_string());
+            asm_code.push(l.to_string());
             if pseudo_with_3_insts.is_match(&l) {
                 asm_code.push("".to_string());
                 asm_code.push("".to_string());
@@ -425,7 +436,10 @@ fn main() -> io::Result<()> {
     // let mut n_prev_mem = vec![];
     // let mut n_prev_regs: [i64;32] = [0;32];
     let mut is_stepping = false;
-    
+
+    let mut reg_stack = vec![];
+    let opening_tag_re = Regex::new(r"#<").unwrap();
+    let closing_tag_re = Regex::new(r"#</").unwrap();
 
     while emu.pc < emu.mem.len() as i64 {
         // let mut was_n = false;
@@ -434,6 +448,7 @@ fn main() -> io::Result<()> {
             break;
         }
 
+        let mut is_closing_tag = false;
         if !asm_code.is_empty() {
             if let Some(code) = asm_code.get((emu.pc/4) as usize) {
                 // if during_n {
@@ -450,6 +465,12 @@ fn main() -> io::Result<()> {
                 //         during_n = false;                        
                 //     }
                 // }
+
+                if closing_tag_re.is_match(code) {
+                    is_closing_tag = true;
+                } else if opening_tag_re.is_match(code) {
+                    reg_stack.push(emu.regs);
+                }
 
                 if emu.pc == 0 || is_stepping || break_point_lines.contains(&((emu.pc/4) as u64)) {
                     println!("\n\nnext: {:?}", code);
@@ -514,6 +535,16 @@ fn main() -> io::Result<()> {
         }
         emu.prev_mem = emu.mem.clone();
 
+        if is_closing_tag {
+            let prev = reg_stack.pop().unwrap();
+            emu.dump_registers_diff_n(prev);
+            if let Some(c) = asm_code.get_mut((emu.pc/4) as usize) {
+                let c_: String = c.to_string();
+                let diff: String = emu.registers_diff_n(prev);
+                *c = [c_, diff].join(" ");
+            }
+        }
+        
         // run the next instruction
         emu.execute(inst);
         emu.pc += 4;
@@ -524,6 +555,15 @@ fn main() -> io::Result<()> {
         }
     }
     emu.dump_registers();
+    let mut file = File::create("output.txt")?;
+
+    // Vec<String>の各要素をファイルに書き込む
+    for line in asm_code {
+        if line.len() == 0 {
+            continue;
+        }
+        writeln!(file, "{}", line)?;
+    }
 
     exit(emu.regs[10] as i32);
 }
