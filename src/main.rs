@@ -1,5 +1,5 @@
 use std::cmp::min;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io;
 use std::io::prelude::*;
@@ -79,12 +79,21 @@ impl Emu {
     }
 
     /// Get an instruction from the dram.
-    fn fetch(&self) -> u32 {
+    fn fetch(&self) -> Option<u32> {
         let index = self.pc as usize;
-        (self.mem[index] as u32)
-            | ((self.mem[index + 1] as u32) << 8)
-            | ((self.mem[index + 2] as u32) << 16)
-            | ((self.mem[index + 3] as u32) << 24)
+        let mut res = 0;
+        for i in 0..4 {
+            if let Some(m) = self.mem.get(index + i) {
+                res |= (*m as u32) << (8 * i)
+            } else {
+                return None
+            }
+        }
+        Some(res)
+    }
+
+    fn load8_opt(&self, addr: u64) -> Option<u8> {
+        self.mem.get(addr as usize).copied()
     }
 
     fn load8(&self, addr: u64) -> u8 {
@@ -100,15 +109,41 @@ impl Emu {
         res
     }
 
+    fn load32_opt(&self, addr: u64) -> Option<u32> {
+        let mut res: u32 = 0;
+        for i in 0..4 {
+            let j = (i*8) as u32;
+            if let Some(m) = self.load8_opt(addr + i) {
+                res |= (m.wrapping_shl(j)) as u32;
+            } else {
+                return None
+            }
+        }
+        Some(res)
+    }
+
     fn load64(&self, addr: u64) -> i64 {
         let mut res: u64 = 0;
         for i in 0..8 {
             let j = (i*8) as u32;
             let cur: u64 = self.load8(addr + i) as u64;
             res |= cur.wrapping_shl(j);
-            // self.dump64(res);
         }
         res as i64
+    }
+
+    fn load64_opt(&self, addr: u64) -> Option<i64> {
+        let mut res: u64 = 0;
+        for i in 0..8 {
+            let j = (i*8) as u32;
+            if let Some(m) = self.load8_opt(addr + i) {
+                let cur: u64 = m as u64;
+                res |= cur.wrapping_shl(j);
+            } else {
+                return None
+            }
+        }
+        Some(res as i64)
     }
 
     fn store8(&mut self, addr: u64, val: u8) {
@@ -216,7 +251,7 @@ impl Emu {
     }
 
     /// Execute an instruction after decoding.
-    fn execute(&mut self, inst: u32) {
+    fn execute(&mut self, inst: u32) -> Result<(), String>{
         let opcode = inst & 0x7f;
         let rd = ((inst >> 7) & 0x1f) as usize;
         let rs1 = ((inst >> 15) & 0x1f) as usize;
@@ -235,11 +270,19 @@ impl Emu {
                 match funct3 {
                     2 => {
                         println!("done: lw, {}, {}({})", REG_NAMES[rd], imm, REG_NAMES[rs1]);
-                        self.regs[rd] = self.load32((self.regs[rs1]) as u64 + imm) as i64;
+                        if let Some(v) = self.load32_opt((self.regs[rs1]) as u64 + imm) {
+                            self.regs[rd] = v as i64;
+                        } else {
+                            return Err("fetching failed".to_string())
+                        }
                     }
                     3 => {
                         println!("done: ld {}, {}({})", REG_NAMES[rd], imm, REG_NAMES[rs1]);
-                        self.regs[rd] = self.load64((self.regs[rs1]) as u64 + imm);
+                        if let Some(v) = self.load64_opt((self.regs[rs1]) as u64 + imm) {
+                            self.regs[rd] = v;
+                        } else {
+                            return Err("fetching failed".to_string())
+                        }
                     }
                     _ => {todo!()}
                 }
@@ -363,6 +406,7 @@ impl Emu {
                 dbg!(format!("not implemented yet: opcode {:#x}, pc: {}", opcode, self.pc));
             }
         }
+        Ok(())
     }
 }
 
@@ -410,10 +454,12 @@ fn main() -> io::Result<()> {
     let pseudo_with_3_insts = Regex::new(r"(.*pusho.*)|(.*pushi.*)").unwrap();
     let mut break_point_lines: HashSet<u64> = HashSet::new();
     let mut blank_lines_cnt = 0;
+    let mut bin_line_to_original_asm_line = HashMap::new();
+    let mut cur_bin_line = 0;
     if let Some(filepath) = matches.get_one::<String>("asm-file") {
         let asm_file = File::open(filepath)?;
         let lines = io::BufReader::new(asm_file).lines();
-        for l in lines.map_while(Result::ok) {
+        for (i, l) in lines.map_while(Result::ok).enumerate() {
             if double_sharp_re.is_match(&l) {
                 break_point_lines.insert(asm_code.len().try_into().unwrap());
             }
@@ -424,6 +470,9 @@ fn main() -> io::Result<()> {
             } else {
                 asm_code.push(l.to_string());
                 blank_lines_sum.push(blank_lines_cnt);
+
+                bin_line_to_original_asm_line.insert(cur_bin_line, i);
+                cur_bin_line += 1;
             }
             
             if pseudo_with_3_insts.is_match(&l) {
@@ -433,13 +482,27 @@ fn main() -> io::Result<()> {
                 original_asm_code.push("".to_string());
                 blank_lines_sum.push(blank_lines_cnt);
                 blank_lines_sum.push(blank_lines_cnt);
+
+                bin_line_to_original_asm_line.insert(cur_bin_line, i);
+                cur_bin_line += 1;
+                bin_line_to_original_asm_line.insert(cur_bin_line, i);
+                cur_bin_line += 1;
             } else if pseudo_with_2_insts.is_match(&l) {
                 asm_code.push("".to_string());
                 original_asm_code.push("".to_string());
                 blank_lines_sum.push(blank_lines_cnt);
+
+                bin_line_to_original_asm_line.insert(cur_bin_line, i);
+                cur_bin_line += 1;
             }
             
         }
+    }
+    eprintln!("break_lines_sum (): {:?}", blank_lines_sum);
+    eprintln!("break_lines_sum (109): {:?}", blank_lines_sum.get(109));
+
+    for (i, l) in original_asm_code.iter().enumerate() {
+        println!("{}: {}", i, l);
     }
 
     let mut emu = Emu::new(code);
@@ -451,8 +514,11 @@ fn main() -> io::Result<()> {
     let closing_tag_re = Regex::new(r"#</").unwrap();
 
     while emu.pc < emu.mem.len() as i64 {
-        let inst = emu.fetch();
-        if inst == 0 {
+        let inst;
+        if let Some(i) = emu.fetch() {
+            inst = i;
+        } else {
+            eprintln!("inst fetch failed. terminating...");
             break;
         }
 
@@ -530,11 +596,26 @@ fn main() -> io::Result<()> {
         }
         emu.prev_mem = emu.mem.clone();
 
+        let res = emu.execute(inst);
+        if res.is_err() {
+            let idx = (emu.pc/4) as usize;
+            eprintln!("execution err at pc {}", emu.pc);
+            eprintln!("execution err at idx {}", idx + 1);
+            eprintln!("execution err at blank_lines_sum.get(idx).unwrap()) {}", blank_lines_sum.get(idx).unwrap());
+            eprintln!("execution err at line {}", bin_line_to_original_asm_line.get(&idx).unwrap() + 1);
+            if let Some(c) = asm_code.get_mut(idx) {
+                eprintln!("inst: {}", c);
+            }
+            if let Some(c) = original_asm_code.get_mut(idx + blank_lines_sum.get(idx).unwrap()) {
+                eprintln!("inst: {}", c);
+            }
+            break;
+        }
+
         if is_closing_tag {
             let prev = reg_stack.pop().unwrap();
             emu.dump_registers_diff_n(prev);
             let idx = (emu.pc/4) as usize;
-            println!("idx: {}", idx);
             if let Some(c) = asm_code.get_mut(idx) {
                 let c_: String = c.to_string();
                 let diff: String = emu.registers_diff_n(prev);
@@ -549,8 +630,6 @@ fn main() -> io::Result<()> {
             }
         }
         
-        // run the next instruction
-        emu.execute(inst);
         emu.pc += 4;
 
 
@@ -560,13 +639,13 @@ fn main() -> io::Result<()> {
     }
     emu.dump_registers();
 
-    // let mut file = File::create("output.txt")?;
-    // for line in asm_code {
-    //     if line.is_empty() {
-    //         continue;
-    //     }
-    //     writeln!(file, "{}", line)?;
-    // }
+    let mut file = File::create("output.txt")?;
+    for line in asm_code {
+        if line.is_empty() {
+            continue;
+        }
+        writeln!(file, "{}", line)?;
+    }
 
     let mut file = File::create("tmp-regs.s")?;
     for line in original_asm_code {
