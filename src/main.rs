@@ -445,50 +445,35 @@ fn main() -> io::Result<()> {
     bin_file.read_to_end(&mut code)?;
 
     let mut original_asm_code: Vec<String> = Vec::new();
-    let mut asm_code: Vec<String> = Vec::new();
-    let mut blank_lines_sum: Vec<usize> = Vec::new();
     let label_re = Regex::new(r"^[^#]*:").unwrap();
     let comment_only_re = Regex::new(r"^#").unwrap();
     let double_sharp_re = Regex::new(r"##(.*?)(#|$)").unwrap();
     let pseudo_with_2_insts = Regex::new(r"(.*push.*)|(.*pop.*)").unwrap();
     let pseudo_with_3_insts = Regex::new(r"(.*pusho.*)|(.*pushi.*)").unwrap();
     let mut break_point_lines: HashSet<u64> = HashSet::new();
-    let mut blank_lines_cnt = 0;
-    let mut bin_line_to_original_asm_line = HashMap::new();
-    let mut cur_bin_line = 0;
+    let mut bin_line_to_original_asm_line: HashMap<usize, usize> = HashMap::new();
+    let mut cur_bin_line: usize = 0;
     if let Some(filepath) = matches.get_one::<String>("asm-file") {
         let asm_file = File::open(filepath)?;
         let lines = io::BufReader::new(asm_file).lines();
         for (i, l) in lines.map_while(Result::ok).enumerate() {
             if double_sharp_re.is_match(&l) {
-                break_point_lines.insert(asm_code.len().try_into().unwrap());
+                break_point_lines.insert(cur_bin_line as u64);
             }
 
             original_asm_code.push(l.to_string());
             if label_re.is_match(&l) || comment_only_re.is_match(&l) {
-                blank_lines_cnt += 1;
             } else {
-                asm_code.push(l.to_string());
-                blank_lines_sum.push(blank_lines_cnt);
-
                 bin_line_to_original_asm_line.insert(cur_bin_line, i);
                 cur_bin_line += 1;
             }
             
             if pseudo_with_3_insts.is_match(&l) {
-                asm_code.push("".to_string());
-                asm_code.push("".to_string());
-                blank_lines_sum.push(blank_lines_cnt);
-                blank_lines_sum.push(blank_lines_cnt);
-
                 bin_line_to_original_asm_line.insert(cur_bin_line, i);
                 cur_bin_line += 1;
                 bin_line_to_original_asm_line.insert(cur_bin_line, i);
                 cur_bin_line += 1;
             } else if pseudo_with_2_insts.is_match(&l) {
-                asm_code.push("".to_string());
-                blank_lines_sum.push(blank_lines_cnt);
-
                 bin_line_to_original_asm_line.insert(cur_bin_line, i);
                 cur_bin_line += 1;
             }
@@ -514,13 +499,12 @@ fn main() -> io::Result<()> {
         }
 
         let mut is_closing_tag = false;
-        if !asm_code.is_empty() {
-            if let Some(code) = asm_code.get((emu.pc/4) as usize) {
+        if !original_asm_code.is_empty() {
+            let index = (emu.pc/4) as usize;
+            if let Some(code) = original_asm_code.get(*bin_line_to_original_asm_line.get(&index).unwrap()) {
                 if closing_tag_re.is_match(code) {
-                    println!("closing... {}", emu.pc/4);
                     is_closing_tag = true;
                 } else if opening_tag_re.is_match(code) {
-                    println!("opening... {}", emu.pc/4);
                     reg_stack.push(emu.regs);
                 }
 
@@ -603,11 +587,6 @@ fn main() -> io::Result<()> {
             let prev = reg_stack.pop().unwrap();
             emu.dump_registers_diff_n(prev);
             let idx = (emu.pc/4) as usize;
-            if let Some(c) = asm_code.get_mut(idx) {
-                let c_: String = c.to_string();
-                let diff: String = emu.registers_diff_n(prev);
-                *c = [c_, diff].join(" ");
-            }
         
             if let Some(c) = original_asm_code.get_mut(*bin_line_to_original_asm_line.get(&idx).unwrap()) {
                 let c_: String = c.to_string();
@@ -625,14 +604,6 @@ fn main() -> io::Result<()> {
         }
     }
     emu.dump_registers();
-
-    let mut file = File::create("output.txt")?;
-    for line in asm_code {
-        if line.is_empty() {
-            continue;
-        }
-        writeln!(file, "{}", line)?;
-    }
 
     let mut file = File::create("tmp-regs.s")?;
     for line in original_asm_code {
