@@ -478,8 +478,6 @@ fn main() -> io::Result<()> {
             if pseudo_with_3_insts.is_match(&l) {
                 asm_code.push("".to_string());
                 asm_code.push("".to_string());
-                original_asm_code.push("".to_string());
-                original_asm_code.push("".to_string());
                 blank_lines_sum.push(blank_lines_cnt);
                 blank_lines_sum.push(blank_lines_cnt);
 
@@ -489,7 +487,6 @@ fn main() -> io::Result<()> {
                 cur_bin_line += 1;
             } else if pseudo_with_2_insts.is_match(&l) {
                 asm_code.push("".to_string());
-                original_asm_code.push("".to_string());
                 blank_lines_sum.push(blank_lines_cnt);
 
                 bin_line_to_original_asm_line.insert(cur_bin_line, i);
@@ -497,12 +494,6 @@ fn main() -> io::Result<()> {
             }
             
         }
-    }
-    eprintln!("break_lines_sum (): {:?}", blank_lines_sum);
-    eprintln!("break_lines_sum (109): {:?}", blank_lines_sum.get(109));
-
-    for (i, l) in original_asm_code.iter().enumerate() {
-        println!("{}: {}", i, l);
     }
 
     let mut emu = Emu::new(code);
@@ -601,12 +592,8 @@ fn main() -> io::Result<()> {
             let idx = (emu.pc/4) as usize;
             eprintln!("execution err at pc {}", emu.pc);
             eprintln!("execution err at idx {}", idx + 1);
-            eprintln!("execution err at blank_lines_sum.get(idx).unwrap()) {}", blank_lines_sum.get(idx).unwrap());
             eprintln!("execution err at line {}", bin_line_to_original_asm_line.get(&idx).unwrap() + 1);
-            if let Some(c) = asm_code.get_mut(idx) {
-                eprintln!("inst: {}", c);
-            }
-            if let Some(c) = original_asm_code.get_mut(idx + blank_lines_sum.get(idx).unwrap()) {
+            if let Some(c) = original_asm_code.get_mut(*bin_line_to_original_asm_line.get(&idx).unwrap()) {
                 eprintln!("inst: {}", c);
             }
             break;
@@ -622,7 +609,7 @@ fn main() -> io::Result<()> {
                 *c = [c_, diff].join(" ");
             }
         
-            if let Some(c) = original_asm_code.get_mut(idx + blank_lines_sum.get(idx).unwrap()) {
+            if let Some(c) = original_asm_code.get_mut(*bin_line_to_original_asm_line.get(&idx).unwrap()) {
                 let c_: String = c.to_string();
                 let diff: String = emu.registers_diff_n(prev);
                 
@@ -649,9 +636,6 @@ fn main() -> io::Result<()> {
 
     let mut file = File::create("tmp-regs.s")?;
     for line in original_asm_code {
-        if line.is_empty() {
-            continue;
-        }
         writeln!(file, "{}", line)?;
     }
 
