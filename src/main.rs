@@ -268,6 +268,14 @@ impl Emu {
             0b0000011 => {
                 let imm = ((inst & 0xfff00000) as i32 as i64 >> 20) as u64;
                 match funct3 {
+                    0 => {
+                        println!("done: lb, {}, {}({})", REG_NAMES[rd], imm, REG_NAMES[rs1]);
+                        if let Some(v) = self.load8_opt((self.regs[rs1]) as u64 + imm) {
+                            self.regs[rd] = v as i64;
+                        } else {
+                            return Err("fetching failed".to_string())
+                        }
+                    }
                     2 => {
                         println!("done: lw, {}, {}({})", REG_NAMES[rd], imm, REG_NAMES[rs1]);
                         if let Some(v) = self.load32_opt((self.regs[rs1]) as u64 + imm) {
