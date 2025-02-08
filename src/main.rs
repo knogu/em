@@ -384,6 +384,10 @@ impl Emu {
                 self.regs[rd] = self.pc + 4;
                 self.pc = addr - 4;
             }
+            0b0110111 => { // lui
+                let imm = (inst & 0b11111111111111111111000000000000) as i32;
+                self.regs[rd] = imm as i64;
+            }
             0b1101111 => {
                 self.regs[rd] = self.pc;
                 let mut a = inst & 0b10000000000000000000000000000000;

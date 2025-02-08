@@ -6,5 +6,5 @@ riscv64-unknown-elf-objcopy -O binary ~/em/tmp ~/em/tmp.bin
 if [ -z "$2" ]; then
     ~/em/target/debug/em --file ~/em/tmp.bin
 else
-    ~/em/target/debug/em --file ~/em/tmp.bin --asm-file $1
+    ~/em/target/debug/em --file ~/em/tmp.bin --asm-file $2
 fi
