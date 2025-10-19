@@ -10,11 +10,36 @@ use clap::{Arg, Command};
 use regex::Regex;
 
 pub const DRAM_SIZE: u64 = 1024 * 1024;
+pub const LOOP_CNT_MAX: u64 = 100000; // if eval loop is done LOOP_CNT_MAX times, then regard it as infinite loop
 const REG_NAMES: [&str; 32] = [
     "x0", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "fp", "s1", "a0",
     "a1", "a2", "a3", "a4", "a5", "a6", "a7", "s2", "s3", "s4", "s5",
     "s6", "s7", "s8", "s9", "s10", "s11", "t3", "t4", "t5", "t6",
 ];
+
+fn get_reg_idx(reg_name: &str) -> usize {
+    match reg_name {
+        "ra" => 1,
+        "sp" => 2,
+        "gp" => 3,
+        "tp" => 4,
+        "t0" => 5,
+        "t1" => 6,
+        "t2" => 7,
+        "fp" => 8,
+        "s1" => 9,
+        "a0" => 10,
+        "a1" => 11,
+        "a2" => 12,
+        "a3" => 13,
+        "a4" => 14,
+        "a5" => 15,
+        _ => {
+            eprintln!("unknown register name: {}", reg_name);
+            unreachable!()
+        }
+    }
+}
 
 struct Emu {
     prev_regs: [i64; 32],
@@ -40,6 +65,11 @@ impl Emu {
             prev_mem: vec![],
             mem,
         }
+    }
+
+    pub fn get_reg_val(&self, reg_name: &str) -> i64 {
+        let idx = get_reg_idx(reg_name);
+        self.regs[idx]
     }
 
     /// Print values in all registers (x0-x31).
@@ -107,6 +137,19 @@ impl Emu {
             res |= (self.load8(addr + i).wrapping_shl(j)) as u32;
         }
         res
+    }
+
+    fn load16_opt(&self, addr: u64) -> Option<u16> {
+        let mut res: u16 = 0;
+        for i in 0..2 {
+            let j = (i*8) as u32;
+            if let Some(m) = self.load8_opt(addr + i) {
+                res |= (m.wrapping_shl(j)) as u16;
+            } else {
+                return None
+            }
+        }
+        Some(res)
     }
 
     fn load32_opt(&self, addr: u64) -> Option<u32> {
@@ -276,6 +319,14 @@ impl Emu {
                             return Err("fetching failed".to_string())
                         }
                     }
+                    1 => {
+                        println!("done: lh, {}, {}({})", REG_NAMES[rd], imm, REG_NAMES[rs1]);
+                        if let Some(v) = self.load16_opt(self.regs[rs1] as u64 + imm) {
+                            self.regs[rd] = v as i64;
+                        } else {
+                            return Err("fetching failed".to_string())
+                        }
+                    }
                     2 => {
                         println!("done: lw, {}, {}({})", REG_NAMES[rd], imm, REG_NAMES[rs1]);
                         if let Some(v) = self.load32_opt((self.regs[rs1]) as u64 + imm) {
@@ -369,9 +420,13 @@ impl Emu {
                 imm = imm | ((inst & 0x80) << 4) as i64 | ((inst >> 20) & 0x7e0) as i64 | ((inst >> 7) & 0x1e) as i64;
                 if funct3 == 0 {
                     println!("done: beq {}, {}, {}", REG_NAMES[rs1], REG_NAMES[rs2], imm);
+                    println!("regs[rs1]: {}, regs[rs2]: {}, res: {}", self.regs[rs1], self.regs[rs2], self.regs[rs1] == self.regs[rs2]);
                     if self.regs[rs1] == self.regs[rs2] {
-                        self.pc = self.pc.wrapping_add(imm -4);
+                        println!("curpc: {}", self.pc);
+                        println!("self.pc + imm -4: {}", self.pc + imm -4);
+                        self.pc = self.pc + imm -4;
                     }
+                    
                 } else if funct3 == 1 {
                     println!("done: bne {}, {}, {}", REG_NAMES[rs1], REG_NAMES[rs2], imm);
                     if self.regs[rs1] != self.regs[rs2] {
@@ -387,8 +442,11 @@ impl Emu {
                     imm |= 0b1111111111111111111111111111111111111111111111111111000000000000;
                 }
                 let imm = imm as i64;
-                let mut addr = self.regs[rs1] + imm;
-                addr &= 0b0;
+                let mut addr = (self.regs[rs1] + imm) as u64;
+                addr &= 0b1111111111111111111111111111111111111111111111111111111111111110;
+                let addr = addr as i64;
+                println!("addr: {}", addr);
+                println!("done: jalr {}, {}({})", REG_NAMES[rd], imm, REG_NAMES[rs1]);
                 self.regs[rd] = self.pc + 4;
                 self.pc = addr - 4;
             }
@@ -397,7 +455,7 @@ impl Emu {
                 self.regs[rd] = imm as i64;
             }
             0b1101111 => {
-                self.regs[rd] = self.pc;
+                self.regs[rd] = self.pc + 4;
                 let mut a = inst & 0b10000000000000000000000000000000;
                 a >>= 31;
                 let mut b = inst & 0b01111111111000000000000000000000;
@@ -481,12 +539,12 @@ fn main() -> io::Result<()> {
             }
             
             if pseudo_with_3_insts.is_match(&l) {
-                bin_line_to_original_asm_line.insert(cur_bin_line, i);
+                // bin_line_to_original_asm_line.insert(cur_bin_line, i);
                 cur_bin_line += 1;
-                bin_line_to_original_asm_line.insert(cur_bin_line, i);
+                // bin_line_to_original_asm_line.insert(cur_bin_line, i);
                 cur_bin_line += 1;
             } else if pseudo_with_2_insts.is_match(&l) {
-                bin_line_to_original_asm_line.insert(cur_bin_line, i);
+                // bin_line_to_original_asm_line.insert(cur_bin_line, i);
                 cur_bin_line += 1;
             }
             
@@ -500,9 +558,17 @@ fn main() -> io::Result<()> {
     let mut reg_stack = vec![];
     let opening_tag_re = Regex::new(r"#<").unwrap();
     let closing_tag_re = Regex::new(r"#</").unwrap();
+    let pop_re = Regex::new(r"pop (?<reg>\w+)").unwrap();
+    let push_re = Regex::new(r"push (?<reg>\w+)").unwrap();
+    let reg_re = Regex::new(r" (?<reg>\w+)").unwrap();
 
+    let mut cnt = 0;
     while emu.pc < emu.mem.len() as i64 {
+        if LOOP_CNT_MAX < cnt {
+            break;
+        }
         let inst;
+        println!("pc: {}", emu.pc);
         if let Some(i) = emu.fetch() {
             inst = i;
         } else {
@@ -511,24 +577,41 @@ fn main() -> io::Result<()> {
         }
 
         let mut is_closing_tag = false;
-        if !original_asm_code.is_empty() {
-            let index = (emu.pc/4) as usize;
-            if let Some(code) = original_asm_code.get(*bin_line_to_original_asm_line.get(&index).unwrap()) {
+        let index = (emu.pc/4) as usize;
+        let mut pop_dst: Option<String> = None;
+        let mut push_dst: Option<String> = None;
+        // even when asm passed, can be false during handling pseudo inst
+        if let Some(original_asm_idx) =  bin_line_to_original_asm_line.get(&index) {
+            if let Some(code) = original_asm_code.get(*original_asm_idx) {
                 if closing_tag_re.is_match(code) {
                     is_closing_tag = true;
                 } else if opening_tag_re.is_match(code) {
                     reg_stack.push(emu.regs);
                 }
 
+                if let Some(caps) = pop_re.captures(code) {
+                    pop_dst = Some(caps["reg"].to_string());
+                }
+
+                if let Some(caps) = push_re.captures(code) {
+                    push_dst = Some(caps["reg"].to_string());
+                }
+
                 if emu.pc == 0 || is_stepping || break_point_lines.contains(&((emu.pc/4) as u64)) {
                     println!("\n\nnext: {:?}", code);
                     loop {
-                        match ask(None).as_str() {
+                        let input = ask(None);
+                        if let Some(caps) = reg_re.captures(&input) {
+                            println!("{}", emu.get_reg_val(&caps["reg"]));
+                            continue;
+                        }
+                        let i: &str = &input;
+                        match i {
                             "b" => {
                                 let n = ask(Some("line >".to_string())).parse().unwrap();
                                 break_point_lines.insert(n);
                             }
-                            "reg" => {
+                            "regs" => {
                                 emu.dump_registers();
                             }
                             "regd" => {
@@ -607,6 +690,26 @@ fn main() -> io::Result<()> {
                 *c = [c_, diff].join(" ");
             }
         }
+
+        if let Some(dst) = pop_dst {
+            let idx = (emu.pc/4) as usize;
+            if let Some(c) = original_asm_code.get_mut(*bin_line_to_original_asm_line.get(&idx).unwrap()) {
+                let c_: String = c.to_string();
+                let val = emu.get_reg_val(&dst);
+                
+                *c = [c_, "->".to_string(), val.to_string()].join(" ");
+            }
+        }
+
+        if let Some(dst) = push_dst {
+            let idx = (emu.pc/4) as usize;
+            if let Some(c) = original_asm_code.get_mut(*bin_line_to_original_asm_line.get(&idx).unwrap()) {
+                let c_: String = c.to_string();
+                let val = emu.get_reg_val(&dst);
+                
+                *c = [c_, "->".to_string(), val.to_string()].join(" ");
+            }
+        }
         
         emu.pc += 4;
 
@@ -614,6 +717,10 @@ fn main() -> io::Result<()> {
         if emu.pc == 0 {
             break;
         }
+        cnt += 1;
+    }
+    if LOOP_CNT_MAX < cnt {
+        println!("seems infinite loop. finishing...");
     }
     emu.dump_registers();
 
